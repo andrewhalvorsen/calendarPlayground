@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smokin' Burrow — Scheduler (Offline v1.2.1)</title>
+<style>
+  :root{
+    --ink:#172a33; --bg:#ffffff; --panel:#fff; --panel-br:#e6edf2;
+    --survey:#0f6a61; --treat:#245d97;
+    --ring:#d9eaff; --muted:#6b7c86;
+    --accent:#1b63d0;
+  }
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial}
+  .app{max-width:1280px;margin:18px auto;padding:0 16px}
+  header{display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+  .brand{font-weight:800;font-size:16px}
+  .controls{margin-left:auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  label.chk{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid var(--panel-br);border-radius:999px;background:#fff;cursor:pointer}
+  button{border:1px solid var(--panel-br);background:#fff;border-radius:10px;padding:6px 10px;cursor:pointer}
+
+  .seg{display:inline-flex;border:1px solid var(--panel-br);border-radius:12px;overflow:hidden}
+  .seg button{border:0;border-right:1px solid var(--panel-br);padding:6px 12px;background:#fff}
+  .seg button:last-child{border-right:0}
+  .seg button.active{background:var(--accent);color:#fff}
+
+  .wrap{display:grid;grid-template-columns:1fr 360px;gap:16px}
+  .card{background:var(--panel);border:1px solid var(--panel-br);border-radius:24px;padding:12px;box-shadow:0 2px 8px rgba(0,0,0,.04)}
+
+  /* Calendar */
+  .cal-head{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;margin-bottom:8px;padding:6px 8px}
+  .cal-title{justify-self:center;font-weight:800}
+  .cal-nav{display:inline-flex;gap:6px;align-items:center}
+  .cal-nav button{padding:6px 10px;border-radius:10px}
+  .month-jump{display:inline-flex;align-items:center;gap:6px}
+  .month-jump input[type="month"]{border:1px solid var(--panel-br);border-radius:10px;padding:6px 8px}
+
+  .calendar{--cell: minmax(140px,1fr); display:grid; grid-template-columns:repeat(7, var(--cell)); gap:6px; padding:8px;}
+  .calendar.week{grid-template-columns:repeat(7, var(--cell));}
+  .calendar.day{grid-template-columns:1fr;}
+  .dow{text-align:center;font-size:12px;color:var(--muted); padding:6px 0; font-weight:700}
+  .day{background:#fff;border:1px solid var(--panel-br);border-radius:20px;min-height:120px;display:flex;flex-direction:column;position:relative;overflow:hidden}
+  .day-head{display:flex;justify-content:space-between;align-items:center;padding:6px 8px}
+  .dateLabel{font-size:12px;font-weight:700;color:#475f6b}
+  .dowLabel{font-size:11px;color:#8aa}
+  .events{display:flex;flex-direction:column;gap:6px;padding:8px;min-height:60px;flex:1}
+
+  /* Pills */
+  .pill{user-select:none;-webkit-user-select:none;padding:8px 12px;border-radius:999px;color:#fff;font-weight:600;display:flex;align-items:center;gap:10px;cursor:grab;box-shadow:0 6px 22px rgba(0,0,0,.12)}
+  .pill .grip{flex:0 0 auto;border:1px solid rgba(255,255,255,.55);border-radius:999px;padding:2px 8px;background:rgba(255,255,255,.18)}
+  .pill .title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pill.survey{background:var(--survey)}
+  .pill.treatment{background:var(--treat)}
+  .dragging{opacity:.85}
+
+  /* Unassigned */
+  .unscheduled .card{min-height:720px; position:relative}
+  .unscheduled h3{margin:2px 0 10px 4px}
+  .pile{display:flex;flex-direction:column;gap:8px; min-height:680px}
+  .unscheduled.drag-over .card{outline:2px dashed var(--ring); outline-offset:-6px}
+
+  /* Drag ghost always above */
+  .drag-ghost{position:fixed; left:-9999px; top:-9999px; pointer-events:none; z-index:999999; transform:scale(.96)}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">Smokin' Burrow • Scheduler (Offline)</div>
+    <div class="seg" role="tablist" aria-label="View">
+      <button id="viewMonth" class="active" aria-selected="true">Month</button>
+      <button id="viewWeek" aria-selected="false">Week</button>
+      <button id="viewDay" aria-selected="false">Day</button>
+    </div>
+    <div class="controls">
+      <label class="chk"><input type="checkbox" id="filterSurvey" checked>Survey</label>
+      <label class="chk"><input type="checkbox" id="filterTreatment" checked>Treatment</label>
+      <button id="resetBtn" title="Reset demo data">Reset</button>
+      <button id="todayBtn">Today</button>
+      <!-- Prev/Next moved into cal-head -->
+    </div>
+  </header>
+
+  <div class="wrap">
+    <section class="card">
+      <div class="cal-head">
+        <div class="cal-nav">
+          <button id="calPrev" title="Previous">&larr;</button>
+          <button id="calNext" title="Next">&rarr;</button>
+        </div>
+        <div class="cal-title" id="calTitle">Month YYYY</div>
+        <div class="month-jump">
+          <input id="monthPicker" type="month">
+        </div>
+      </div>
+      <div class="calendar" id="calendarGrid"></div>
+    </section>
+
+    <aside class="unscheduled">
+      <div class="card">
+        <h3>Unassigned</h3>
+        <div id="external" class="pile"></div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+(function(){
+  // ---- Utilities ----
+  const $ = (s, r=document)=> r.querySelector(s);
+  const $$ = (s, r=document)=> Array.from(r.querySelectorAll(s));
+  const fmtMonth = (d)=> d.toLocaleString(undefined, {month:'long', year:'numeric'});
+  const fmtDow = (d)=> d.toLocaleString(undefined, {weekday:'short'});
+  const pad = (n)=> (n<10?'0':'')+n;
+  const cloneDate = (d)=> new Date(d.getFullYear(), d.getMonth(), d.getDate());
+
+  // ---- Demo Data ----
+  const SEEDS = [
+    { id:'s1', type:'survey',   title:'Survey • Orchard One • North Block' },
+    { id:'t1', type:'treatment',title:'Treatment • Ranchito • Lot B' },
+    { id:'s2', type:'survey',   title:'Survey • Walnut Creek • 40 ac' },
+    { id:'t2', type:'treatment',title:'Treatment • Hoffman & Sons • East 20' }
+  ];
+
+  // state
+  let focusDate = new Date(); focusDate.setDate(1);
+  let view = 'month'; // 'month' | 'week' | 'day'
+  const eventsByDate = new Map(); // key YYYY-MM-DD => array of items {id,type,title}
+
+  // ---- Unassigned panel ----
+  const ext = $('#external');
+
+  function makePill(o){
+    const el = document.createElement('div');
+    el.className = 'pill '+o.type;
+    el.draggable = true;
+    el.dataset.id = o.id;
+    el.dataset.type = o.type;
+    el.dataset.title = o.title;
+    el.innerHTML = '<span class="title"></span><span class="grip" title="Drag to calendar" draggable="true">≡</span>';
+    el.querySelector('.title').textContent = o.title;
+    return el;
+  }
+
+  function seedUnassigned(){
+    ext.innerHTML = '';
+    SEEDS.forEach(x=> ext.appendChild(makePill(x)));
+  }
+
+  // Reordering + drag payload from unassigned
+  let draggingReorder = null;
+  ext.addEventListener('dragstart', (e)=>{
+    const pill = e.target.closest('.pill');
+    if(!pill) return;
+    const isGrip = e.target.classList.contains('grip');
+    if(!isGrip){ draggingReorder = pill; }
+    e.dataTransfer.effectAllowed = 'copyMove';
+    e.dataTransfer.setData('text/plain', pill.dataset.id);
+    e.dataTransfer.setData('application/json', JSON.stringify({
+      src:'unassigned', id:pill.dataset.id, type:pill.dataset.type, title:pill.dataset.title
+    }));
+    pill.classList.add('dragging');
+    setDragGhost(pill, e, 28, 12);
+  });
+  ext.addEventListener('dragover', (e)=>{
+    if(!draggingReorder) return;
+    e.preventDefault();
+    const over = e.target.closest('.pill');
+    if(!over || over===draggingReorder) return;
+    const r = over.getBoundingClientRect();
+    const before = e.clientY < r.top + r.height/2;
+    ext.insertBefore(draggingReorder, before ? over : over.nextSibling);
+  });
+  ['drop','dragend'].forEach(ev=> ext.addEventListener(ev, ()=>{
+    if(draggingReorder) draggingReorder.classList.remove('dragging');
+    draggingReorder = null;
+  }));
+
+  // ---- Calendar rendering ----
+  const grid = $('#calendarGrid');
+  const DOW = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+
+  function renderCalendar(){
+    grid.className = 'calendar ' + (view==='month'?'month':view==='week'?'week':'day');
+    grid.innerHTML = '';
+
+    if(view==='month'){
+      // DOW header
+      DOW.forEach(d=>{
+        const h = document.createElement('div'); h.className='dow'; h.textContent=d; grid.appendChild(h);
+      });
+      const y = focusDate.getFullYear(), m = focusDate.getMonth();
+      $('#calTitle').textContent = fmtMonth(focusDate);
+      setMonthPickerValue(focusDate);
+      const days = new Date(y, m+1, 0).getDate();
+
+      for(let d=1; d<=days; d++){
+        const cell = mkDayCell(new Date(y, m, d));
+        grid.appendChild(cell);
+      }
+    }
+    else if(view==='week'){
+      const start = startOfWeek(focusDate);
+      $('#calTitle').textContent = `${fmtMonth(start)} — Week of ${start.toLocaleDateString()}`;
+      setMonthPickerValue(start);
+      for(let i=0;i<7;i++){
+        const d = new Date(start.getFullYear(), start.getMonth(), start.getDate()+i);
+        const cell = mkDayCell(d, true);
+        grid.appendChild(cell);
+      }
+    }
+    else if(view==='day'){
+      const d = cloneDate(focusDate);
+      $('#calTitle').textContent = `${fmtDow(d)} ${d.toLocaleDateString()}`;
+      setMonthPickerValue(d);
+      const cell = mkDayCell(d, true);
+      grid.appendChild(cell);
+    }
+
+    // Paint existing events for visible range
+    for(const [date, items] of eventsByDate.entries()){
+      const cell = grid.querySelector(`.day[data-date="${date}"]`);
+      if(!cell) continue;
+      const list = cell.querySelector('.events');
+      items.forEach(item=> list.appendChild(makeCalPill(item)));
+    }
+  }
+
+  function mkDayCell(dateObj, showDow=false){
+    const y=dateObj.getFullYear(), m=dateObj.getMonth()+1, d=dateObj.getDate();
+    const cell = document.createElement('div');
+    cell.className = 'day';
+    cell.dataset.date = `${y}-${pad(m)}-${pad(d)}`;
+    cell.innerHTML = `<div class="day-head">
+        <div class="dowLabel">${showDow? fmtDow(dateObj): ''}</div>
+        <div class="dateLabel">${d}</div>
+      </div>
+      <div class="events"></div>`;
+
+    // DnD handlers
+    cell.addEventListener('dragenter', (e)=>{ e.preventDefault(); });
+    cell.addEventListener('dragover', (e)=>{ e.preventDefault(); e.dataTransfer.dropEffect='move'; });
+    cell.addEventListener('drop', (e)=>{
+      e.preventDefault();
+      const json = e.dataTransfer.getData('application/json');
+      try{
+        const data = JSON.parse(json);
+        const date = cell.dataset.date;
+        if(data.src==='unassigned'){
+          addEventToDate(date, { id:data.id, type:data.type, title:data.title });
+          const pill = ext.querySelector(`.pill[data-id="${data.id}"]`);
+          if(pill) pill.remove();
+        } else if (data.src==='calendar' && data.from){
+          if(data.from !== date){
+            removeEventFromDate(data.from, data.id);
+            addEventToDate(date, { id:data.id, type:data.type, title:data.title });
+          }
+        }
+        applyFilters();
+      }catch(err){ console.error(err); }
+    });
+
+    // Clicking a cell sets focusDate (helps when switching views)
+    cell.addEventListener('click', ()=>{ 
+      focusDate = new Date(y, m-1, d);
+      if(view!=='month'){ renderCalendar(); }
+    });
+    return cell;
+  }
+
+  function startOfWeek(d){
+    const t = cloneDate(d);
+    const day = t.getDay(); // 0=Sun
+    t.setDate(t.getDate()-day);
+    return t;
+  }
+
+  function makeCalPill(o){
+    const el = document.createElement('div');
+    el.className = 'pill '+o.type;
+    el.draggable = true;
+    el.dataset.id = o.id;
+    el.dataset.type = o.type;
+    el.dataset.title = o.title;
+    el.innerHTML = `<span class="title">${o.title}</span>`;
+    // Drag from calendar (to other day or back to unassigned)
+    el.addEventListener('dragstart', (e)=>{
+      const fromCell = e.target.closest('.day')?.dataset.date || null;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('application/json', JSON.stringify({
+        src:'calendar', from:fromCell, id:o.id, type:o.type, title:o.title
+      }));
+      el.classList.add('dragging');
+      setDragGhost(el, e, 23, 10);
+      document.querySelector('.unscheduled').classList.add('drag-over');
+    });
+    el.addEventListener('dragend', ()=>{
+      el.classList.remove('dragging');
+      document.querySelector('.unscheduled').classList.remove('drag-over');
+    });
+    return el;
+  }
+
+  function addEventToDate(date, item){
+    if(!eventsByDate.has(date)) eventsByDate.set(date, []);
+    const list = eventsByDate.get(date);
+    if(!list.find(x=> x.id===item.id)){
+      list.push(item);
+      const cell = grid.querySelector(`.day[data-date="${date}"]`);
+      const listEl = cell?.querySelector('.events');
+      if(listEl) listEl.appendChild(makeCalPill(item));
+    }
+  }
+  function removeEventFromDate(date, id){
+    const list = eventsByDate.get(date) || [];
+    const idx = list.findIndex(x=> x.id===id);
+    if(idx>=0) list.splice(idx,1);
+    const cell = grid.querySelector(`.day[data-date="${date}"]`);
+    const pill = cell?.querySelector(`.pill[data-id="${id}"]`);
+    if(pill) pill.remove();
+  }
+
+  // Drop back into Unassigned anywhere on the panel
+  const uns = $('.unscheduled .card');
+  uns.addEventListener('dragenter', (e)=>{ e.preventDefault(); });
+  uns.addEventListener('dragover', (e)=>{ e.preventDefault(); e.dataTransfer.dropEffect='move'; });
+  uns.addEventListener('drop', (e)=>{
+    e.preventDefault();
+    const json = e.dataTransfer.getData('application/json');
+    try{
+      const data = JSON.parse(json);
+      if(data.src==='calendar' && data.from){
+        removeEventFromDate(data.from, data.id);
+        const pill = makePill({ id:data.id, type:data.type, title:data.title });
+        ext.appendChild(pill);
+        applyFilters();
+      }
+    }catch(err){ console.error(err); }
+  });
+
+  // Drag ghost helper
+  function setDragGhost(el, e, ox=28, oy=12){
+    const g = el.cloneNode(true);
+    g.classList.add('drag-ghost');
+    document.body.appendChild(g);
+    g.getBoundingClientRect();
+    try{ e.dataTransfer.setDragImage(g, ox, oy); }catch{}
+    setTimeout(()=> g.remove(), 0);
+  }
+
+  // Filters
+  function applyFilters(){
+    const showS = $('#filterSurvey').checked;
+    const showT = $('#filterTreatment').checked;
+    $$('.pill', ext).forEach(p=>{
+      const ty = p.dataset.type;
+      p.style.display = (ty==='survey'?showS:ty==='treatment'?showT:true) ? '' : 'none';
+    });
+    $$('.calendar .pill').forEach(p=>{
+      const ty = p.dataset.type;
+      p.style.display = (ty==='survey'?showS:ty==='treatment'?showT:true) ? '' : 'none';
+    });
+  }
+
+  // View switch
+  function setView(v){
+    view = v;
+    $('#viewMonth').classList.toggle('active', v==='month');
+    $('#viewWeek').classList.toggle('active', v==='week');
+    $('#viewDay').classList.toggle('active', v==='day');
+    renderCalendar();
+    applyFilters();
+  }
+  $('#viewMonth').addEventListener('click', ()=> setView('month'));
+  $('#viewWeek').addEventListener('click',  ()=> setView('week'));
+  $('#viewDay').addEventListener('click',   ()=> setView('day'));
+
+  // Nav (depends on current view)
+  function moveFocus(delta){
+    if(view==='month'){
+      focusDate.setMonth(focusDate.getMonth()+delta);
+    }else if(view==='week'){
+      focusDate.setDate(focusDate.getDate() + (7*delta));
+    }else{
+      focusDate.setDate(focusDate.getDate() + delta);
+    }
+    renderCalendar(); applyFilters();
+  }
+  $('#calPrev').addEventListener('click', ()=> moveFocus(-1));
+  $('#calNext').addEventListener('click', ()=> moveFocus(1));
+  $('#todayBtn').addEventListener('click', ()=>{ const d=new Date(); focusDate=new Date(d.getFullYear(), d.getMonth(), d.getDate()); renderCalendar(); applyFilters(); });
+
+  // Month picker
+  function setMonthPickerValue(d){
+    const y=d.getFullYear(); const m=pad(d.getMonth()+1);
+    const v = `${y}-${m}`;
+    const mp = $('#monthPicker');
+    if(mp && mp.value !== v) mp.value = v;
+  }
+  $('#monthPicker').addEventListener('change', (e)=>{
+    const v = e.target.value; // "YYYY-MM"
+    if(!v) return;
+    const [yy, mm] = v.split('-').map(Number);
+    focusDate = new Date(yy, mm-1, 1);
+    renderCalendar(); applyFilters();
+  });
+
+  // Reset & filters
+  $('#resetBtn').addEventListener('click', ()=>{
+    eventsByDate.clear();
+    seedUnassigned();
+    renderCalendar();
+    applyFilters();
+  });
+  $('#filterSurvey').addEventListener('change', applyFilters);
+  $('#filterTreatment').addEventListener('change', applyFilters);
+
+  // Init
+  seedUnassigned();
+  renderCalendar();
+  applyFilters();
+  window.__offlineScheduler = { eventsByDate, seedUnassigned, renderCalendar, setView };
+})();
+</script>
+</body>
+</html>
